@@ -71,13 +71,50 @@ macro subtraction_flags1(register, operand, result) {
 }
 
 # A = A + value + C, with carry out and signed overflow (binary mode only)
+# A = A + value + C, with carry out and signed overflow.
+# With D set this follows the NMOS 6510 decimal mode (No More Secrets, ADC):
+# Z from the binary sum, N and V after the low nibble fixup, C after the
+# high nibble fixup. Invalid BCD operands give the same results as the chip.
 macro add_with_carry(value) {
 	local sum:2 = zext(A) + zext(value) + zext(C);
 	local result:1 = sum:1;
+	if (D != 0) goto <decimal>;
+
 	C = (sum >> 8) != 0;
 	V = ((~(A ^ value) & (A ^ result)) & 0x80) != 0;
 	A = result;
 	resultFlags(A);
+	goto <done>;
+
+<decimal>
+	local lo:2 = zext(A & 0x0f) + zext(value & 0x0f) + zext(C);
+	lo = lo + 6 * zext(lo > 9);
+	local t:2 = (lo & 0x0f) + zext(A & 0xf0) + zext(value & 0xf0) + 0x10 * zext(lo > 15);
+	Z = (result == 0);
+	N = (t & 0x80) != 0;
+	V = (((zext(A) ^ t) & 0x80) != 0) && (((A ^ value) & 0x80) == 0);
+	t = t + 0x60 * zext((t & 0x1f0) > 0x90);
+	C = (t & 0xff0) > 0xf0;
+	A = t:1;
+<done>
+}
+
+# A = A - value - !C. N, V, Z and C are set as in binary mode in both modes;
+# with D set the result in A is BCD corrected (No More Secrets, SBC).
+macro sub_with_borrow(value) {
+	local not_c:1 = (C == 0);
+	local result:1 = A - value - not_c;
+	local a_in:1 = A;
+	subtraction_flags1(A, value, result);
+	A = result;
+	if (D == 0) goto <done>;
+
+	local lo:2 = zext(a_in & 0x0f) - zext(value & 0x0f) - zext(not_c);
+	local half:1 = (lo & 0x10) != 0;
+	local t:2 = ((lo - 6 * zext(half)) & 0x0f) | (zext(a_in & 0xf0) - zext(value & 0xf0) - 0x10 * zext(half));
+	t = t - 0x60 * zext((t & 0x100) != 0);
+	A = t:1;
+<done>
 }
 
 
@@ -478,10 +515,7 @@ NOOP1: imm16,X    is bbb=7 & X; imm16		{ tmp:2 = imm16 + zext(X); export *:1 tmp
 :SBC OP1     is ((cc=1 & aaa=7) | op=0xEB) ... & OP1
 {
 	local op1 = OP1;
-	local result = A - op1 - !C;
-	
-	subtraction_flags1(A, op1, result);
-	A = result;	
+	sub_with_borrow(op1);
 }
 
 :SEC     is op=0x38
@@ -618,11 +652,7 @@ NOOP1: imm16,X    is bbb=7 & X; imm16		{ tmp:2 = imm16 + zext(X); export *:1 tmp
 	local tmp = OP3 + 1;
 	OP3 = tmp;
 
-	local op3 = tmp;
-	local result = A - op3 - !C;
-	
-	subtraction_flags1(A, op3, result);
-	A = result;
+	sub_with_borrow(tmp);
 }
 
 # ANC match and decode ok
@@ -653,15 +683,29 @@ NOOP1: imm16,X    is bbb=7 & X; imm16		{ tmp:2 = imm16 + zext(X); export *:1 tmp
 	local tmpA = A & OP1;
 	local bit7 = (tmpA >> 7) & 1;
 	local bit6 = (tmpA >> 6) & 1;
-
-	A = (tmpA >> 1) | (C << 7);
-	resultFlags(A);
+	local rot = (tmpA >> 1) | (C << 7);
+	if (D != 0) goto <decimal>;
 
 	# binary mode: C = bit 7 of (A & imm), V = bit 7 ^ bit 6 of (A & imm)
+	A = rot;
+	resultFlags(A);
 	C = bit7;
 	V = bit7 ^ bit6;
+	goto <done>;
 
-	# TODO: decimal mode behaviour not modelled
+<decimal>
+	# decimal mode (No More Secrets, ARR): N = old C, Z from the ROR result,
+	# V = bit 6 changed by the ROR, then BCD fixups of the ROR result
+	N = C;
+	Z = (rot == 0);
+	V = ((rot ^ tmpA) & 0x40) != 0;
+	local lofix:1 = ((tmpA & 0x0f) + (tmpA & 0x01)) > 5;
+	rot = (rot & 0xf0) | ((rot + 6 * lofix) & 0x0f);
+	local hifix:1 = (zext(tmpA & 0xf0) + zext(tmpA & 0x10)) > 0x50:2;
+	rot = (rot & 0x0f) | ((rot + 0x60 * hifix) & 0xf0);
+	C = hifix;
+	A = rot;
+<done>
 }
 
 # SBX match and decode ok
