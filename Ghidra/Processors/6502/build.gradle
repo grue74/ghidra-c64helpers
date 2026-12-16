@@ -22,6 +22,7 @@ eclipse.project.name = 'Processors 6502'
 
 dependencies {
 	api project(':Base')
+	api project(':Debugger-api')
 }
 
 
